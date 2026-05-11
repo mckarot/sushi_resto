@@ -41,35 +41,8 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import pb from "@/lib/pocketbase";
 
-import { 
-  auth, 
-  db, 
-  signInWithGoogle, 
-  signInWithApple,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  updateProfile,
-  logout, 
-  handleFirestoreError, 
-  OperationType 
-} from "./firebase";
-import { 
-  onAuthStateChanged, 
-  User as FirebaseUser 
-} from "firebase/auth";
-import { 
-  collection, 
-  addDoc, 
-  serverTimestamp, 
-  doc, 
-  setDoc, 
-  getDoc,
-  updateDoc,
-  onSnapshot,
-  query,
-  orderBy
-} from "firebase/firestore";
 import { 
   Dialog,
   DialogContent,
@@ -81,14 +54,28 @@ import { Label } from "@/components/ui/label";
 
 // --- Context ---
 
+interface User {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+}
+
 interface AuthContextType {
-  user: FirebaseUser | null;
+  user: User | null;
   loading: boolean;
   role: "admin" | "kitchen" | "server" | "client" | null;
   isAdmin: boolean;
+  logout: () => void;
 }
 
-const AuthContext = createContext<AuthContextType>({ user: null, loading: true, role: null, isAdmin: false });
+const AuthContext = createContext<AuthContextType>({ 
+  user: null, 
+  loading: false, 
+  role: null, 
+  isAdmin: false,
+  logout: () => {} 
+});
 
 interface CartItem extends MenuItem {
   quantity: number;
@@ -157,46 +144,48 @@ const CartProvider = ({ children }: { children: React.ReactNode }) => {
 
 const useAuth = () => useContext(AuthContext);
 
-const FirebaseProvider = ({ children }: { children: React.ReactNode }) => {
-  const [user, setUser] = useState<FirebaseUser | null>(null);
+const AuthProvider = ({ children }: { children: React.ReactNode }) => {
+  const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [role, setRole] = useState<AuthContextType["role"]>(null);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      setUser(currentUser);
-      
-      if (currentUser) {
-        const userDocRef = doc(db, "users", currentUser.uid);
-        const userDoc = await getDoc(userDocRef);
-        
-        const isDefaultAdmin = currentUser.email === "madadev97200@gmail.com";
-        
-        if (!userDoc.exists()) {
-          const newRole = isDefaultAdmin ? "admin" : "client";
-          await setDoc(userDocRef, {
-            uid: currentUser.uid,
-            email: currentUser.email,
-            displayName: currentUser.displayName,
-            photoURL: currentUser.photoURL,
-            role: newRole,
-            createdAt: serverTimestamp()
-          });
-          setRole(newRole);
-        } else {
-          setRole(userDoc.data().role as AuthContextType["role"]);
-        }
+    // Initial sync
+    if (pb.authStore.isValid) {
+      const model = pb.authStore.model as any;
+      setUser({
+        uid: model.id,
+        email: model.email,
+        displayName: model.name || model.username,
+        photoURL: pb.files.getUrl(model, model.avatar) || null,
+      });
+      setRole(model.role || "client");
+    }
+    setLoading(false);
+
+    // Listen to auth changes
+    return pb.authStore.onChange((token, model) => {
+      if (model) {
+        setUser({
+          uid: model.id,
+          email: model.email,
+          displayName: model.name || model.username,
+          photoURL: pb.files.getUrl(model, model.avatar) || null,
+        });
+        setRole((model as any).role || "client");
       } else {
+        setUser(null);
         setRole(null);
       }
-      
-      setLoading(false);
     });
-    return () => unsubscribe();
   }, []);
 
+  const logout = () => {
+    pb.authStore.clear();
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, role, isAdmin: role === "admin" }}>
+    <AuthContext.Provider value={{ user, loading, role, isAdmin: role === "admin", logout }}>
       {children}
     </AuthContext.Provider>
   );
@@ -215,69 +204,11 @@ interface MenuItem {
   isPopular?: boolean;
 }
 
-// --- Constants ---
-
-const MENU_ITEMS: MenuItem[] = [
-  {
-    id: "n1",
-    name: "Sake Nigiri",
-    description: "Saumon frais de qualité supérieure sur riz vinaigré.",
-    price: "8€",
-    category: "Nigiri",
-    image: "https://images.unsplash.com/photo-1583623025817-d180a2221d0a?q=80&w=800&auto=format&fit=crop",
-    isPopular: true
-  },
-  {
-    id: "n2",
-    name: "Maguro Nigiri",
-    description: "Thon rouge fondant, sélectionné chaque matin.",
-    price: "10€",
-    category: "Nigiri",
-    image: "https://images.unsplash.com/photo-1617196034796-73dfa7b1fd56?q=80&w=800&auto=format&fit=crop"
-  },
-  {
-    id: "r1",
-    name: "Dragon Roll",
-    description: "Crevette tempura, avocat, anguille grillée et sauce unagi.",
-    price: "18€",
-    category: "Rolls",
-    image: "https://images.unsplash.com/photo-1579871494447-9811cf80d66c?q=80&w=800&auto=format&fit=crop",
-    isPopular: true
-  },
-  {
-    id: "r2",
-    name: "Spicy Tuna Roll",
-    description: "Thon épicé, concombre, oignons verts et sésame.",
-    price: "14€",
-    category: "Rolls",
-    image: "https://images.unsplash.com/photo-1559466273-d95e72debaf8?q=80&w=800&auto=format&fit=crop"
-  },
-  {
-    id: "s1",
-    name: "Sashimi Moriawase",
-    description: "Assortiment de 12 pièces de poissons fins.",
-    price: "28€",
-    category: "Sashimi",
-    image: "https://images.unsplash.com/photo-1534422298391-e4f8c170db76?q=80&w=800&auto=format&fit=crop",
-    isNew: true
-  },
-  {
-    id: "s2",
-    name: "Hamachi Sashimi",
-    description: "Sériole japonaise, servie avec ponzu et piment.",
-    price: "22€",
-    category: "Sashimi",
-    image: "https://images.unsplash.com/photo-1611143669185-af224c5e3252?q=80&w=800&auto=format&fit=crop"
-  }
-];
-
-const CATEGORIES = ["Tous", "Nigiri", "Rolls", "Sashimi"];
-
 // --- Components ---
 
-const Navbar = ({ onToggleDashboard, isDashboard, onOpenCart }: { onToggleDashboard: () => void, isDashboard: boolean, onOpenCart: () => void }) => {
+const Navbar = ({ onToggleDashboard, isDashboard, onOpenCart, onOpenAuth }: { onToggleDashboard: () => void, isDashboard: boolean, onOpenCart: () => void, onOpenAuth: () => void }) => {
   const [isScrolled, setIsScrolled] = useState(false);
-  const { user, loading, role } = useAuth();
+  const { user, loading, role, logout } = useAuth();
   const { cart } = useCart();
 
   useEffect(() => {
@@ -353,7 +284,7 @@ const Navbar = ({ onToggleDashboard, isDashboard, onOpenCart }: { onToggleDashbo
             </div>
           ) : (
             <Button 
-              onClick={signInWithGoogle}
+              onClick={onOpenAuth}
               className="rounded-full px-5 h-8 text-[12px] font-medium bg-foreground text-background hover:bg-foreground/90 transition-all"
             >
               Connexion
@@ -460,11 +391,44 @@ const Hero = () => {
 
 const MenuSection = () => {
   const [activeCategory, setActiveCategory] = useState("Tous");
+  const [items, setItems] = useState<MenuItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const { addToCart } = useCart();
 
+  useEffect(() => {
+    const fetchMenu = async () => {
+      try {
+        const records = await pb.collection('products').getFullList<MenuItem>({
+          sort: 'category,name',
+        });
+        
+        const mappedItems = records.map(item => ({
+          ...item,
+          image: item.image.startsWith('http') 
+            ? item.image 
+            : pb.files.getUrl(item, item.image)
+        }));
+        
+        setItems(mappedItems);
+      } catch (err) {
+        console.error("Error fetching menu:", err);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchMenu();
+  }, []);
+
+  const categories = ["Tous", ...new Set(items.map(item => item.category))];
+
   const filteredItems = activeCategory === "Tous" 
-    ? MENU_ITEMS 
-    : MENU_ITEMS.filter(item => item.category === activeCategory);
+    ? items 
+    : items.filter(item => item.category === activeCategory);
+
+  if (loading) {
+    return <div className="py-32 text-center text-muted-foreground">Chargement de la carte...</div>;
+  }
 
   return (
     <section id="menu" className="py-32 bg-white">
@@ -480,7 +444,7 @@ const MenuSection = () => {
           
           <Tabs defaultValue="Tous" className="w-full md:w-auto" onValueChange={setActiveCategory}>
             <TabsList className="bg-transparent border-b rounded-none h-auto p-0 space-x-8">
-              {CATEGORIES.map(cat => (
+              {categories.map(cat => (
                 <TabsTrigger 
                   key={cat} 
                   value={cat}
@@ -733,16 +697,21 @@ const ReservationForm = () => {
 
     try {
       const reservationData = {
-        ...formData,
-        userId: user?.uid || null,
-        status: "pending",
-        createdAt: serverTimestamp()
+        name: formData.name,
+        email: formData.email,
+        phone: formData.phone,
+        date: formData.date,
+        time: formData.time,
+        guests: formData.guests,
+        specialRequests: formData.specialRequests,
+        user: user?.uid || null,
+        status: "pending"
       };
 
-      await addDoc(collection(db, "reservations"), reservationData);
+      await pb.collection('reservations').create(reservationData);
       setIsSuccess(true);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, "reservations");
+      console.error("Reservation error:", error);
     } finally {
       setIsSubmitting(false);
     }
@@ -902,10 +871,16 @@ const AuthModal = ({ isOpen, onClose, onAuthSuccess }: { isOpen: boolean, onClos
     setError(null);
     try {
       if (authView === 'login') {
-        await signInWithEmailAndPassword(auth, email, password);
+        await pb.collection('users').authWithPassword(email, password);
       } else {
-        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
-        await updateProfile(userCredential.user, { displayName: name });
+        await pb.collection('users').create({
+          email,
+          password,
+          passwordConfirm: password,
+          name: name,
+          role: 'client'
+        });
+        await pb.collection('users').authWithPassword(email, password);
       }
       onAuthSuccess?.();
       onClose();
@@ -920,8 +895,7 @@ const AuthModal = ({ isOpen, onClose, onAuthSuccess }: { isOpen: boolean, onClos
     setLoading(true);
     setError(null);
     try {
-      if (provider === 'google') await signInWithGoogle();
-      else await signInWithApple();
+      await pb.collection('users').authWithOAuth2({ provider });
       onAuthSuccess?.();
       onClose();
     } catch (err: any) {
@@ -1049,36 +1023,56 @@ const StaffDashboard = () => {
   const [view, setView] = useState<'reservations' | 'orders'>('orders');
 
   useEffect(() => {
-    const qRes = query(collection(db, "reservations"), orderBy("createdAt", "desc"));
-    const unsubRes = onSnapshot(qRes, (snapshot) => {
-      setReservations(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    // Initial fetch
+    const fetchData = async () => {
+      try {
+        const [resList, orderList] = await Promise.all([
+          pb.collection('reservations').getFullList({ sort: '-created' }),
+          pb.collection('orders').getFullList({ sort: '-created' })
+        ]);
+        setReservations(resList);
+        setOrders(orderList);
+      } catch (err) {
+        console.error("Fetch error:", err);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchData();
+
+    // Real-time subscriptions
+    pb.collection('reservations').subscribe('*', (e) => {
+      if (e.action === 'create') setReservations(prev => [e.record, ...prev]);
+      if (e.action === 'update') setReservations(prev => prev.map(r => r.id === e.record.id ? e.record : r));
+      if (e.action === 'delete') setReservations(prev => prev.filter(r => r.id !== e.record.id));
     });
 
-    const qOrders = query(collection(db, "orders"), orderBy("createdAt", "desc"));
-    const unsubOrders = onSnapshot(qOrders, (snapshot) => {
-      setOrders(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-      setLoading(false);
+    pb.collection('orders').subscribe('*', (e) => {
+      if (e.action === 'create') setOrders(prev => [e.record, ...prev]);
+      if (e.action === 'update') setOrders(prev => prev.map(o => o.id === e.record.id ? e.record : o));
+      if (e.action === 'delete') setOrders(prev => prev.filter(o => o.id !== e.record.id));
     });
 
     return () => {
-      unsubRes();
-      unsubOrders();
+      pb.collection('reservations').unsubscribe();
+      pb.collection('orders').unsubscribe();
     };
   }, []);
 
   const updateReservationStatus = async (id: string, newStatus: string) => {
     try {
-      await updateDoc(doc(db, "reservations", id), { status: newStatus });
+      await pb.collection('reservations').update(id, { status: newStatus });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `reservations/${id}`);
+      console.error(error);
     }
   };
 
   const updateOrderStatus = async (id: string, newStatus: string) => {
     try {
-      await updateDoc(doc(db, "orders", id), { status: newStatus });
+      await pb.collection('orders').update(id, { status: newStatus });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `orders/${id}`);
+      console.error(error);
     }
   };
 
@@ -1133,7 +1127,7 @@ const StaffDashboard = () => {
                   </div>
                   
                   <div className="space-y-4 mb-6">
-                    {order.items.map((item: any, idx: number) => (
+                    {(typeof order.items === 'string' ? JSON.parse(order.items) : order.items).map((item: any, idx: number) => (
                       <div key={idx} className="flex justify-between items-center text-[14px]">
                         <span className="font-medium">{item.quantity}x {item.name}</span>
                         <span className="text-muted-foreground">{item.price}</span>
@@ -1229,19 +1223,20 @@ const CartSheet = ({ isOpen, onClose, onAuthRequired }: { isOpen: boolean, onClo
 
     setIsSubmitting(true);
     try {
-      await addDoc(collection(db, "orders"), {
-        userId: user?.uid || null,
+      const orderData = {
+        user: user?.uid || null,
         customerName: user?.displayName || "Invité",
         customerEmail: user?.email || "",
-        items: cart,
+        items: JSON.stringify(cart),
         total,
-        status: "pending",
-        createdAt: serverTimestamp()
-      });
+        status: "pending"
+      };
+
+      await pb.collection('orders').create(orderData);
       clearCart();
       setIsSuccess(true);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, "orders");
+      console.error("Checkout error:", error);
     } finally {
       setIsSubmitting(false);
     }
@@ -1328,7 +1323,7 @@ export default function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
   return (
-    <FirebaseProvider>
+    <AuthProvider>
       <CartProvider>
         <AuthContext.Consumer>
           {({ role }) => (
@@ -1337,6 +1332,7 @@ export default function App() {
                 onToggleDashboard={() => setShowDashboard(!showDashboard)} 
                 isDashboard={showDashboard} 
                 onOpenCart={() => setIsCartOpen(true)}
+                onOpenAuth={() => setIsAuthModalOpen(true)}
               />
               <main>
                 {showDashboard && role !== "client" ? (
@@ -1391,6 +1387,6 @@ export default function App() {
           )}
         </AuthContext.Consumer>
       </CartProvider>
-    </FirebaseProvider>
+    </AuthProvider>
   );
 }
